@@ -31,7 +31,7 @@ const CAL = [
 const CALC = ['#F1F0EA', '#F3E3B5', '#E8A33D', '#C2410C'];
 
 /* ---------- Opslag (alleen op dit apparaat) ---------- */
-const blank = () => ({ profile: null, checkins: [], dismissed: {}, demo: false });
+const blank = () => ({ profile: null, checkins: [], dismissed: {}, demo: false, check: null });
 let S;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(STORE) || 'null') || {}); } catch (e) { S = blank(); }
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* privé-modus */ } };
@@ -112,13 +112,13 @@ const dayMax = (hours, day) => { const lv = {}; hours.filter((h) => h.t.slice(0,
 
 /* ---------- Router ---------- */
 let F = null, loadErr = null, view = 'today', map = null;
-const views = { today: viewToday, map: viewMap, calendar: viewCalendar, me: viewMe };
+const views = { today: viewToday, map: viewMap, calendar: viewCalendar, me: viewMe, check: viewCheck };
 function go(v) {
   if (!S.profile) { renderOnboarding(0); return; }
   view = views[v] ? v : 'today';
   if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
   $('#nav').hidden = false;
-  document.querySelectorAll('#nav [data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === view));
+  document.querySelectorAll('#nav [data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === (view === 'check' ? 'me' : view)));
   if (map && view !== 'map') { map.remove(); map = null; }
   views[view](); window.scrollTo(0, 0);
 }
@@ -172,6 +172,7 @@ function viewToday() {
   </section>
   <div class="pad">
     ${doneToday ? '' : '<button class="card press" data-checkin style="border:0;text-align:left;flex-direction:row;align-items:center;background:var(--leaf)"><div style="flex:1"><h2>Hoe voel je je vandaag?</h2><div class="sub">Eén tik maakt je voorspelling persoonlijker.</div></div><span class="btn" style="min-height:44px;display:flex;align-items:center">Melden</span></button>'}
+    ${S.check ? '' : '<button class="card press rise" data-go="check" style="border:0;text-align:left;flex-direction:row;align-items:center"><div style="flex:1"><h2>Hoe allergie-proof leef jij?</h2><div class="sub">Doe de allergie-check: 12 vragen over je huis en gewoontes, met persoonlijke tips.</div></div><span style="font-size:20px;color:var(--forest)">›</span></button>'}
     <section class="card rise"><h2>Advies</h2>${advice.map((a) => `<div class="sub" style="color:var(--ink);font-size:14px">${esc(a)}</div>`).join('')}</section>
     <section class="card rise"><div class="between"><h2>Komende 24 uur</h2><span class="small">voor jou</span></div>
       <div class="hours">${next24.map((x, i) => `<div class="${i === 0 ? 'now' : ''}" style="height:${(personal(x.lv, M.w) / maxH) * 100}%" title="${esc(x.t.slice(11, 16))}"></div>`).join('')}</div>
@@ -249,6 +250,7 @@ function viewMe() {
   const placeLabel = p.unknown ? 'weet ik nog niet' : (p.allergens || []).map((k) => (POLLEN.concat(OTHER).find((a) => a.k === k) || {}).name).filter(Boolean).join(', ') || 'geen gekozen';
   el.innerHTML = `<div class="pad" style="padding-top:calc(env(safe-area-inset-top) + 28px)">
     <div><div class="sub">Gebaseerd op ${S.checkins.length} meldingen${S.demo ? ' (inclusief voorbeelddata)' : ''}</div><h1>Wat Hayzy over jou weet</h1></div>
+    <button class="card dark press" data-go="check" style="border:0;text-align:left;flex-direction:row;align-items:center"><div style="width:48px;height:48px;border-radius:16px;background:var(--forest);color:var(--lime);display:flex;align-items:center;justify-content:center;flex:none;font-size:${S.check ? 18 : 22}px;font-weight:600">${S.check ? S.check.score : '?'}</div><div style="flex:1"><h2 style="color:#EAF5E1">Allergie-check</h2><div class="sub" style="color:#A9C3B4">${S.check ? 'Hoe allergie-proof leef je · bekijk je tips' : 'Hoe allergie-proof leef jij? 12 vragen, 2 minuten'}</div></div><span style="color:var(--lime);font-size:20px">›</span></button>
     <section class="card"><div class="between"><h2>Zo goed kennen we je</h2><b style="font-size:13px;color:var(--forest)">${sharp}% scherp</b></div>
       <div class="bar"><i style="width:${sharp}%;background:linear-gradient(90deg,var(--lime),var(--forest))"></i></div>
       <div class="small">Je begon met de vragenlijst. Elke melding op een dag mét pollen leert Hayzy meer over wat jij echt voelt. Per allergeen kan dat alleen als het in de lucht is.</div>
@@ -280,6 +282,75 @@ function addDemo() {
     S.checkins.push({ d, at: d + 'T09:00', s, meds, lv, demo: true, place: 'voorbeeld' });
   }
   S.demo = true;
+}
+
+
+/* ---------- Allergie-check: hoe allergie-proof leef je? ---------- */
+const STD = [['Altijd', 10], ['Soms', 5], ['Nooit', 0]];
+const CHECK = [
+  { cat: 'Slaapkamer', text: 'Was je je beddengoed elke week op 60 °C?', why: 'Pas vanaf 60 °C gaat huisstofmijt dood. Op 40 °C overleeft het grootste deel.', opts: STD, tip: 'Was beddengoed wekelijks op 60 °C.' },
+  { cat: 'Slaapkamer', text: 'Zitten je matras en kussen in mijtwerende hoezen?', why: 'Speciale hoezen houden mijt en hun uitwerpselen tegen, vooral nuttig bij huisstofmijtallergie.', opts: [['Ja', 10], ['Alleen matras', 5], ['Nee', 0]], tip: 'Gebruik mijtwerende hoezen om matras en kussen.' },
+  { cat: 'Slaapkamer', text: 'Blijven huisdieren uit je slaapkamer?', why: 'Huisdieren dragen pollen mee naar binnen en verspreiden zelf allergenen.', opts: [['Ja', 10], ['Geen huisdieren', 10], ['Nee', 0]], tip: 'Houd huisdieren uit je slaapkamer.' },
+  { cat: 'Lucht & vocht', text: 'Is de luchtvochtigheid in huis meestal tussen 40 en 60%?', why: 'Boven de 60% groeien schimmel en huisstofmijt veel sneller.', opts: [['Ja, ik meet het', 10], ['Weet ik niet', 3], ['Nee, vaak hoger', 0]], tip: 'Koop een hygrometer (vanaf ca. €10) en houd de luchtvochtigheid tussen 40 en 60%.' },
+  { cat: 'Lucht & vocht', text: 'Ventileer je dagelijks, en zet je de ramen dicht tijdens de pollenpiek?', why: 'Ventileren tegen vocht, maar slim getimed: in het seizoen vroeg in de ochtend of laat op de avond. Hayzy laat op Vandaag zien wanneer de piek is.', opts: STD, tip: 'Lucht ’s avonds laat en houd ramen dicht tijdens de pollenpiek.' },
+  { cat: 'Lucht & vocht', text: 'Zie je ergens schimmel of vochtplekken in huis?', why: 'Schimmelsporen zijn zelf een allergeen en verergeren klachten.', opts: [['Nee', 10], ['Een klein plekje', 4], ['Ja', 0]], tip: 'Pak schimmel en vochtplekken aan, bij twijfel met een specialist.' },
+  { cat: 'Schoonmaak', text: 'Stofzuig je met een HEPA-filter?', why: 'Een gewone stofzuiger blaast fijn stof en pollen deels terug de kamer in.', opts: [['Ja', 10], ['Weet ik niet', 3], ['Nee', 0]], tip: 'Stofzuig met een HEPA-filter en neem daarna vochtig af.' },
+  { cat: 'Gewoontes', text: 'Douche je en was je je haar na een dag buiten in het pollenseizoen?', why: 'Pollen in je haar belanden anders de hele nacht op je kussen.', opts: STD, tip: 'Douche en was je haar ’s avonds in het pollenseizoen.' },
+  { cat: 'Gewoontes', text: 'Droog je je was binnen tijdens het pollenseizoen?', why: 'Buiten gedroogde was vangt pollen als een net.', opts: STD, tip: 'Droog je was binnen zolang jouw pollen in de lucht zijn.' },
+  { cat: 'Eten & drinken', text: 'Weet je welk eten bij jouw allergie kan kriebelen in je mond (kruisallergie)?', why: 'Wie op berk reageert, krijgt vaak jeuk van rauwe appel, hazelnoot of kers. Bij gras soms van tomaat of meloen. Verhit eten geeft meestal geen klachten.', opts: [['Ja, en ik let erop', 10], ['Ik heb er wel eens van gehoord', 5], ['Nee', 0]], tip: 'Let op kruisallergie: rauw fruit en noten kunnen in je seizoen jeuk geven. Geschild of verhit gaat vaak wel.' },
+  { cat: 'Eten & drinken', text: 'Drink je minder alcohol op zware pollendagen?', why: 'Alcohol, vooral wijn en bier, kan een verstopte of lopende neus erger maken.', opts: [['Ja / ik drink niet', 10], ['Soms', 5], ['Nee', 0]], tip: 'Drink minder alcohol op dagen met veel pollen.' },
+  { cat: 'Medicatie', text: 'Begin je op tijd met je medicatie, vóór je seizoen start?', why: 'Neusspray met corticosteroïden werkt pas goed na een paar dagen tot weken.', opts: [['Ja', 10], ['Pas als het begint', 4], ['Ik gebruik niets', 0]], tip: 'Start ongeveer 2 weken voor je seizoen met je medicatie, in overleg met je huisarts of apotheek.' }
+];
+function checkScore(ans) { return Math.round(CHECK.reduce((s, q, i) => s + (ans[i] ?? 0), 0) / (CHECK.length * 10) * 100); }
+function viewCheck() {
+  const el = $('#view'), prev = S.check;
+  let i = 0; const ans = {};
+  const intro = () => {
+    el.innerHTML = `<div class="pad" style="padding-top:calc(env(safe-area-inset-top) + 28px)">
+      <button class="link" data-go="me">← Terug</button>
+      <section class="card dark" style="gap:10px"><span class="chip" style="align-self:flex-start">Allergie-check · 2 minuten</span><h1 style="color:#EAF5E1">Hoe allergie-proof leef jij?</h1>
+        <div class="sub" style="color:#D4E6D9">${CHECK.length} vragen over je slaapkamer, lucht en vocht, schoonmaak, gewoontes, eten en drinken. Je krijgt een score en de tips die voor jou het meeste verschil maken.</div>
+        <button class="btn" id="start" style="background:var(--lime);color:var(--ink)">${prev ? 'Opnieuw doen' : 'Start de check'}</button></section>
+      ${prev ? result(prev, true) : ''}
+      <p class="small">De tips komen uit algemene adviezen voor mensen met hooikoorts en huisstofmijtallergie. Geen medisch advies.</p></div>`;
+    $('#start').onclick = () => { i = 0; ask(); };
+  };
+  const ask = () => {
+    const q = CHECK[i];
+    el.innerHTML = `<div class="ob" style="min-height:auto;padding-bottom:110px">
+      <div class="dots">${CHECK.map((_, k) => `<i class="${k <= i ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="small">${esc(q.cat)} · vraag ${i + 1} van ${CHECK.length}</div>
+      <h1 style="font-size:24px">${esc(q.text)}</h1>
+      <div style="display:flex;flex-direction:column;gap:8px">${q.opts.map(([l, p], k) => `<button class="press" data-o="${k}" style="min-height:56px;border-radius:18px;border:1.5px solid ${ans[i] !== undefined && q.opts[k][1] === ans[i] && ans['l' + i] === k ? 'var(--ink)' : '#D6D3C8'};background:#fff;text-align:left;padding:0 18px;font-size:15px;font-weight:500">${esc(l)}</button>`).join('')}</div>
+      <div class="empty"><b style="color:var(--ink)">Waarom?</b> ${esc(q.why)}</div>
+      ${i > 0 ? '<button class="btn ghost" id="qb">Vorige vraag</button>' : '<button class="btn ghost" id="qb">Stoppen</button>'}</div>`;
+    document.querySelectorAll('[data-o]').forEach((b) => b.onclick = () => { const k = +b.dataset.o; ans[i] = q.opts[k][1]; ans['l' + i] = k; if (i < CHECK.length - 1) { i++; ask(); } else finish(); });
+    $('#qb').onclick = () => { if (i > 0) { i--; ask(); } else intro(); };
+    window.scrollTo(0, 0);
+  };
+  const finish = () => {
+    const pts = CHECK.map((_, k) => ans[k] ?? 0);
+    S.check = { at: new Date().toISOString(), pts, labels: CHECK.map((q, k) => q.opts[ans['l' + k]] ? q.opts[ans['l' + k]][0] : ''), score: checkScore(pts), prev: prev ? prev.score : null };
+    save();
+    el.innerHTML = `<div class="pad" style="padding-top:calc(env(safe-area-inset-top) + 28px)"><button class="link" data-go="me">← Terug naar Ik</button>${result(S.check, false)}<button class="btn light" id="again">Check opnieuw doen</button></div>`;
+    $('#again').onclick = () => { i = 0; ask(); };
+    window.scrollTo(0, 0);
+  };
+  intro();
+}
+function result(c, compact) {
+  const sc = c.score, w = sc >= 80 ? 'Top, je bent goed bezig' : sc >= 60 ? 'Al aardig op weg' : sc >= 40 ? 'Er valt nog veel te winnen' : 'Hier is veel winst te halen';
+  const cats = [...new Set(CHECK.map((q) => q.cat))].map((cat) => { const idx = CHECK.map((q, k) => q.cat === cat ? k : -1).filter((k) => k >= 0); return { cat, pct: Math.round(idx.reduce((s, k) => s + (c.pts[k] || 0), 0) / (idx.length * 10) * 100) }; });
+  const tips = CHECK.map((q, k) => ({ q, lost: 10 - (c.pts[k] || 0) })).filter((x) => x.lost > 0).sort((a, b) => b.lost - a.lost);
+  const good = CHECK.filter((q, k) => (c.pts[k] || 0) >= 10);
+  const date = new Date(c.at).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' });
+  return `<section class="card"><div class="between"><h2>${compact ? 'Je laatste check · ' + esc(date) : 'Jouw score'}</h2>${c.prev != null && !compact ? `<span class="small">${c.score >= c.prev ? '+' : ''}${c.score - c.prev} t.o.v. vorige keer</span>` : ''}</div>
+    <div class="row" style="align-items:baseline"><span style="font-size:64px;font-weight:300;line-height:1">${sc}</span><span class="small">/ 100</span></div>
+    <div class="bar"><i style="width:${sc}%;background:linear-gradient(90deg,var(--lime),var(--forest))"></i></div>
+    <b style="font-size:15px">${w}</b>
+    <div class="list">${cats.map((x) => `<div><div class="between small"><span style="color:var(--ink);font-weight:600">${esc(x.cat)}</span><span>${x.pct}%</span></div><div class="bar"><i style="width:${x.pct}%;background:${x.pct >= 80 ? '#7FB24A' : x.pct >= 50 ? 'var(--mid)' : 'var(--hi)'}"></i></div></div>`).join('')}</div></section>
+    ${tips.length ? `<section class="card"><h2>${compact ? 'Nog te doen' : 'Hier win je het meest'}</h2>${tips.slice(0, compact ? 3 : 6).map((t, n) => `<div class="row" style="align-items:flex-start"><span style="width:26px;height:26px;border-radius:13px;background:var(--leaf);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex:none">${n + 1}</span><div><div style="font-size:14px;font-weight:600">${esc(t.q.tip)}</div><div class="small">${esc(t.q.why)}</div></div></div>`).join('')}</section>` : ''}
+    ${good.length && !compact ? `<section class="card"><h2>Dit doe je al goed</h2>${good.map((q) => `<div class="small" style="color:var(--ink)">✓ ${esc(q.tip)}</div>`).join('')}</section>` : ''}`;
 }
 
 /* ---------- Kalender ---------- */
