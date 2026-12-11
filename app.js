@@ -31,7 +31,7 @@ const CAL = [
 const CALC = ['#F1F0EA', '#F3E3B5', '#E8A33D', '#C2410C'];
 
 /* ---------- Opslag (alleen op dit apparaat) ---------- */
-const blank = () => ({ profile: null, checkins: [], dismissed: {}, demo: false, check: null });
+const blank = () => ({ profile: null, checkins: [], dismissed: {}, demo: false, check: null, share: null, push: null });
 let S;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(STORE) || 'null') || {}); } catch (e) { S = blank(); }
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* privé-modus */ } };
@@ -112,7 +112,7 @@ const dayMax = (hours, day) => { const lv = {}; hours.filter((h) => h.t.slice(0,
 
 /* ---------- Router ---------- */
 let F = null, loadErr = null, view = 'today', map = null;
-const views = { today: viewToday, map: viewMap, calendar: viewCalendar, me: viewMe, check: viewCheck };
+const views = { today: viewToday, map: viewMap, calendar: viewCalendar, me: viewMe, check: viewCheck, checkin: () => { view = 'today'; history.replaceState(null, '', '#today'); viewToday(); openCheckin(); } };
 function go(v) {
   if (!S.profile) { renderOnboarding(0); return; }
   view = views[v] ? v : 'today';
@@ -211,7 +211,8 @@ function openCheckin() {
       S.checkins.push({ d: todayKey(), at: new Date().toISOString(), s, meds: [...meds], lv, place: S.profile.place.name });
       save();
       sheet(`<div class="row" style="padding:8px 0"><div style="width:52px;height:52px;border-radius:26px;background:var(--leaf);display:flex;align-items:center;justify-content:center;font-size:24px;flex:none">✓</div><div><h2 style="font-size:18px">Dank je, je gaf een ${s}</h2><div class="sub">Dit was melding ${S.checkins.length}. ${lv && Math.max(...Object.values(lv)) >= 2 ? 'Hayzy leert hiervan.' : 'Er hingen vandaag weinig pollen, dus je profiel verandert nog niet.'}</div></div></div><button class="btn" id="ciClose">Sluiten</button>`);
-      $('#ciClose').onclick = () => { closeSheet(); go(view); };
+      $('#ciClose').onclick = () => { closeSheet(); if (cloudOn() && S.share === null) askShare(() => go(view)); else go(view); };
+      shareReport(S.checkins[S.checkins.length - 1]);
     };
   };
   draw();
@@ -223,6 +224,54 @@ function maybeAskCheckin() {
 }
 function sheet(html) { const w = $('#sheet'); w.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grip"></div>${html}</div>`; w.hidden = false; w.onclick = (e) => { if (e.target === w) closeSheet(); }; }
 function closeSheet() { const w = $('#sheet'); w.hidden = true; w.innerHTML = ''; }
+
+
+/* ---------- Server (Supabase): anoniem delen en pushmeldingen ---------- */
+const CFG = window.HAYZY_CONFIG || {};
+const cloudOn = () => !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
+let sbP = null;
+function cloud() {
+  if (!cloudOn()) return Promise.resolve(null);
+  if (!sbP) sbP = new Promise((res, rej) => {
+    const go2 = () => { const c = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, storageKey: 'hayzy.auth' } }); res(c); };
+    if (window.supabase) return go2();
+    const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js'; sc.onload = go2; sc.onerror = () => rej(new Error('lib')); document.head.appendChild(sc);
+  }).then(async (c) => { const { data } = await c.auth.getSession(); if (!data.session) { const r = await c.auth.signInAnonymously(); if (r.error) throw r.error; } return c; }).catch((e) => { sbP = null; throw e; });
+  return sbP;
+}
+const cell = (v) => Math.round(v * 20) / 20;
+async function shareReport(c) {
+  if (!S.share || !cloudOn() || c.demo) return;
+  try { const sb = await cloud(); await sb.from('reports').upsert({ day: c.d, score: c.s, cell_lat: cell(S.profile.place.lat), cell_lon: cell(S.profile.place.lon) }, { onConflict: 'user_id,day' }); c.synced = true; save(); }
+  catch (e) { /* later opnieuw */ }
+}
+async function syncPending() { for (const c of S.checkins.filter((x) => !x.synced && !x.demo)) await shareReport(c); }
+function askShare(after) {
+  sheet(`<h2 style="font-size:20px">Help je buurt mee?</h2>
+    <div class="sub" style="color:var(--ink)">Deel je score anoniem. Dan zien jij en anderen op de kaart hoe mensen in de buurt zich vandaag voelen, en worden voorspellingen voor iedereen beter.</div>
+    <div class="empty"><b style="color:var(--ink)">Wat we delen:</b> alleen de datum, je score (0 tot 10) en een vakje van ongeveer 5 km. Geen naam, geen e-mail en geen allergieën. Buurtcijfers tonen we pas als er minstens 3 mensen in een vakje meldden. Je kunt het altijd uitzetten en alles wissen onder Ik.</div>
+    <button class="btn" id="shY">Ja, deel anoniem</button><button class="btn ghost" id="shN">Liever niet</button>`);
+  $('#shY').onclick = () => { S.share = true; save(); closeSheet(); syncPending(); after && after(); };
+  $('#shN').onclick = () => { S.share = false; save(); closeSheet(); after && after(); };
+}
+const urlB64 = (b) => { const p = '='.repeat((4 - b.length % 4) % 4), r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map((ch) => ch.charCodeAt(0))); };
+const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+async function pushOn(hour, evening) {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error(isIOS() && !standalone() ? 'ios' : 'unsupported');
+  const perm = await Notification.requestPermission(); if (perm !== 'granted') throw new Error('denied');
+  const reg = await navigator.serviceWorker.ready;
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(CFG.vapidPublicKey) });
+  const j = sub.toJSON(), sb = await cloud();
+  const r = await sb.from('push_subs').upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, cell_lat: cell(S.profile.place.lat), cell_lon: cell(S.profile.place.lon), morning_hour: hour, evening, updated_at: new Date().toISOString() });
+  if (r.error) throw r.error;
+  S.push = { hour, evening }; save();
+}
+async function pushOff() {
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch (e) { /* al uit */ }
+  try { const sb = await cloud(); await sb.from('push_subs').delete().neq('endpoint', ''); } catch (e) { /* offline */ }
+  S.push = null; save();
+}
 
 /* ---------- Ik ---------- */
 function viewMe() {
@@ -257,6 +306,10 @@ function viewMe() {
       <div class="list">${rows || '<div class="empty">Kies je allergieën in je profiel om te beginnen.</div>'}</div></section>
     <section class="card"><h2>Jouw verloop</h2>${trend}</section>
     <section class="card"><h2>Wat werkt voor jou</h2>${works.length ? works.map((x) => `<div class="between"><span style="font-size:14px">${esc(x.m)}</span><b style="color:${x.d < 0 ? '#2F5A3E' : 'var(--hi)'}">${x.d < 0 ? '−' : '+'}${fmt1(Math.abs(x.d))}</b></div>`).join('') + '<div class="small">Verschil in jouw score op dagen met vergelijkbare pollen. Een verband uit je eigen meldingen, geen medisch bewijs. Twijfel je over medicatie? Vraag je huisarts of apotheek.</div>' : '<div class="empty">Zichtbaar zodra je per middel minstens 4 pollendagen mét en 4 zonder hebt gemeld.</div>'}</section>
+    ${cloudOn() ? `<section class="card"><h2>Meldingen en buurt</h2>
+      <div class="row"><div style="flex:1"><b style="font-size:14px">Anoniem delen met je buurt</b><div class="small">Datum, score en een vakje van ~5 km. Niets anders.</div></div><button class="switch" id="shT" role="switch" aria-checked="${!!S.share}" aria-label="Anoniem delen"></button></div>
+      <div class="row"><div style="flex:1"><b style="font-size:14px">Pushmeldingen</b><div class="small">${S.push ? 'Aan · ochtend ' + S.push.hour + ':00' + (S.push.evening ? ' en avondvraag 20:00' : '') : 'Ochtendverwachting en avondvraag "hoe voel je je?"'}</div></div><button class="switch" id="puT" role="switch" aria-checked="${!!S.push}" aria-label="Pushmeldingen"></button></div>
+      <div class="small" id="puMsg">${isIOS() && !standalone() ? 'Op iPhone werken meldingen pas als je Hayzy op je beginscherm zet: deelknop → "Zet op beginscherm".' : ''}</div></section>` : ''}
     <section class="card"><div class="row"><div style="flex:1"><h2>Dagelijkse check-in</h2><div class="sub">"Hoe voel je je?" als je Hayzy opent</div></div><button class="switch" id="ciT" role="switch" aria-checked="${!!p.checkin}" aria-label="Dagelijkse check-in"></button></div></section>
     <section class="card"><h2>Mijn profiel</h2><div class="sub" style="color:var(--ink)">${esc(p.place.name)} · ${esc(placeLabel)} · ${esc(p.severity || 'matig')}${p.asthma ? ' · astma' : ''}</div><button class="link" id="edit">Profiel aanpassen →</button></section>
     <section class="card dark"><h2>Jouw data blijft van jou</h2>
@@ -267,9 +320,24 @@ function viewMe() {
   </div>`;
   document.querySelectorAll('[data-ask]').forEach((b) => b.onclick = () => { S.dismissed['ask-' + b.dataset.ask] = true; const p2 = S.profile; p2.allergens = (p2.allergens || []).filter((k) => k !== b.dataset.ask); save(); viewMe(); });
   $('#ciT').onclick = () => { p.checkin = !p.checkin; save(); viewMe(); };
+  if ($('#shT')) $('#shT').onclick = async () => { if (S.share) { S.share = false; save(); viewMe(); } else { S.share = true; save(); viewMe(); syncPending(); } };
+  if ($('#puT')) $('#puT').onclick = () => {
+    if (S.push) { pushOff().then(viewMe); return; }
+    let hour = 7, ev = true;
+    const drawP = () => { sheet(`<h2 style="font-size:20px">Pushmeldingen</h2><div class="sub">Hoe laat wil je je ochtendverwachting?</div>
+      <div class="chips">${[6, 7, 8, 9].map((h) => `<button data-h="${h}" aria-pressed="${hour === h}">${h}:00</button>`).join('')}</div>
+      <label class="row" style="font-size:14px"><input type="checkbox" id="pEv" ${ev ? 'checked' : ''} style="width:22px;height:22px;accent-color:#1E4D3A"> Om 20:00 vragen hoe ik me voelde (alleen als ik nog niet meldde)</label>
+      <button class="btn" id="pGo">Meldingen aanzetten</button><div class="small" id="pMsg"></div><button class="btn ghost" id="pNo">Annuleren</button>`);
+      document.querySelectorAll('[data-h]').forEach((b) => b.onclick = () => { hour = +b.dataset.h; drawP(); });
+      $('#pEv').onchange = (e) => { ev = e.target.checked; };
+      $('#pNo').onclick = closeSheet;
+      $('#pGo').onclick = async () => { $('#pMsg').textContent = 'Toestemming vragen…'; try { await pushOn(hour, ev); closeSheet(); viewMe(); } catch (e) { $('#pMsg').textContent = e.message === 'ios' ? 'Zet Hayzy eerst op je beginscherm (deelknop → "Zet op beginscherm") en open hem van daaruit.' : e.message === 'denied' ? 'Je telefoon staat meldingen voor Hayzy niet toe. Zet dit aan in je instellingen.' : 'Aanzetten lukte niet. Probeer het later opnieuw.'; } };
+    };
+    drawP();
+  };
   $('#edit').onclick = () => renderOnboarding(1);
   $('#copy').onclick = async (e) => { try { await navigator.clipboard.writeText(JSON.stringify(S, null, 2)); e.target.textContent = 'Gekopieerd'; } catch (err) { e.target.textContent = 'Kopiëren lukte niet'; } };
-  $('#wipe').onclick = () => { sheet(`<h2 style="font-size:20px">Alles wissen?</h2><div class="sub">Je profiel en alle ${S.checkins.length} meldingen worden van dit apparaat verwijderd. Dit kan niet ongedaan worden.</div><button class="btn" id="wYes" style="background:var(--hi);color:#fff">Ja, alles wissen</button><button class="btn ghost" id="wNo">Annuleren</button>`); $('#wNo').onclick = closeSheet; $('#wYes').onclick = () => { S = blank(); save(); closeSheet(); go('today'); }; };
+  $('#wipe').onclick = () => { sheet(`<h2 style="font-size:20px">Alles wissen?</h2><div class="sub">Je profiel en alle ${S.checkins.length} meldingen worden van dit apparaat verwijderd${cloudOn() ? ', en je gedeelde meldingen van de server' : ''}. Dit kan niet ongedaan worden.</div><button class="btn" id="wYes" style="background:var(--hi);color:#fff">Ja, alles wissen</button><button class="btn ghost" id="wNo">Annuleren</button>`); $('#wNo').onclick = closeSheet; $('#wYes').onclick = async () => { if (cloudOn() && (S.share || S.push)) { try { await pushOff(); const sb = await cloud(); await sb.rpc('delete_me'); await sb.auth.signOut(); } catch (e) { /* offline */ } } S = blank(); save(); closeSheet(); go('today'); }; };
   $('#demo').onclick = () => { S.demo ? (S.checkins = S.checkins.filter((c) => !c.demo), S.demo = false) : addDemo(); save(); viewMe(); };
 }
 function addDemo() {
@@ -381,9 +449,9 @@ function viewMap() {
   $('#view').innerHTML = `<div class="mapbox"><div id="map"></div>
     <div class="mapbar"><input class="field" id="mq" placeholder="Zoek een plaats, bijv. Terschelling" autocomplete="off" value="">
       <div class="results" id="mres"></div>
-      <div class="chips">${[['you', 'Voor jou'], ['air', 'Luchtkwaliteit']].map(([k, l]) => `<button data-l="${k}" aria-pressed="${mapLayer === k}">${l}</button>`).join('')}</div></div></div>
+      <div class="chips">${[['you', 'Voor jou'], ['air', 'Luchtkwaliteit']].concat(cloudOn() ? [['crowd', 'Meldingen']] : []).map(([k, l]) => `<button data-l="${k}" aria-pressed="${mapLayer === k}">${l}</button>`).join('')}</div></div></div>
     <div class="pad" style="padding-top:14px">
-      <div class="chips">${steps.map(([l], i) => `<button data-s="${i}" aria-pressed="${mapStep === i}">${l}</button>`).join('')}</div>
+      ${mapLayer === 'crowd' ? '<div class="small" style="font-weight:600;color:var(--ink)">Meldingen van vandaag</div>' : `<div class="chips">${steps.map(([l], i) => `<button data-s="${i}" aria-pressed="${mapStep === i}">${l}</button>`).join('')}</div>`}
       <div class="scale">${[0.2, 2, 4.5, 7, 9].map((v) => `<i style="background:${colorFor(v)}"></i>`).join('')}</div>
       <div class="between small"><span>Geen</span><span>Laag</span><span>Matig</span><span>Hoog</span><span>Zeer hoog</span></div>
       <div class="small" id="minfo">Voorspelling ophalen…</div></div>`;
@@ -395,7 +463,17 @@ function viewMap() {
   document.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { mapLayer = b.dataset.l; viewMap(); });
   document.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { mapStep = +b.dataset.s; viewMap(); });
   let t; $('#mq').oninput = (e) => { clearTimeout(t); const q = e.target.value.trim(); if (q.length < 2) { $('#mres').innerHTML = ''; return; } t = setTimeout(() => searchPlaces(q, $('#mres'), (pl) => { mapPlace = pl; mapCells = null; viewMap(); }), 300); };
-  drawGrid();
+  if (mapLayer === 'crowd') drawCrowd(); else drawGrid();
+}
+async function drawCrowd() {
+  const c = mapPlace;
+  try {
+    const sb = await cloud(); const { data, error } = await sb.rpc('reports_near', { lat: c.lat, lon: c.lon }); if (error) throw error;
+    if (!map) return;
+    (data || []).forEach((r) => L.circle([+r.cell_lat, +r.cell_lon], { radius: 2600, stroke: false, fillColor: colorFor(+r.avg_score), fillOpacity: 0.6 }).addTo(map).bindTooltip(r.n + ' meldingen · gemiddeld ' + String(r.avg_score).replace('.', ',')));
+    const n = (data || []).reduce((s, r) => s + Number(r.n), 0);
+    $('#minfo').textContent = n ? 'Vandaag ' + n + ' meldingen van mensen in de buurt. Een vakje verschijnt pas vanaf 3 melders.' : 'Nog geen buurtmeldingen vandaag. Een vakje verschijnt pas als er minstens 3 mensen in de buurt meldden.';
+  } catch (e) { const i = $('#minfo'); if (i) i.textContent = 'Buurtmeldingen konden niet laden.'; }
 }
 async function drawGrid() {
   const c = mapPlace, N = 7, dLat = 0.2, dLon = 0.3, lats = [], lons = [];
@@ -498,6 +576,6 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (S.profile && h !== view && views[h]) go(h); });
-if (S.profile) { go(location.hash.slice(1) || 'today'); load(); } else renderOnboarding(0);
+if (S.profile) { go(location.hash.slice(1) || 'today'); load(); if (S.share) syncPending(); } else renderOnboarding(0);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

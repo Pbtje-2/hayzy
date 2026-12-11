@@ -31,10 +31,43 @@ Let op:
   - Je verloop en wat voor jou werkt (het effect van je medicatie).
 - Kalender: gemiddelden voor Nederland, met jouw allergieën bovenaan en de huidige maand gemarkeerd.
 - Kaart: een raster van 7×7 met echte CAMS-data rond je woonplaats of een plek waar je naartoe reist. Lagen "Voor jou" en "Luchtkwaliteit", voor nu, vanavond, morgen en overmorgen.
-- Privacy: alles staat alleen in de browser (localStorage). Er is geen server en geen account.
+- Allergie-check: 12 vragen over huis en gewoontes, met een score en persoonlijke tips.
+- Privacy: alles staat in de browser (localStorage). Delen met de server gebeurt alleen als jij daar toestemming voor geeft.
 
 ## Nog niet in de MVP
-- Pushmeldingen op een vast tijdstip. Daarvoor is een app of een PWA met server nodig.
-- Meldingen van andere gebruikers op de kaart. Daarvoor is een database nodig.
-- Reizen en hotels, de kamerscan en de allergie-check. Die staan wel in het prototype.
+- Pushmeldingen en buurtmeldingen op de kaart: de code is klaar, maar werkt pas als de server is ingericht (zie hieronder).
+- Reizen en hotels en de kamerscan. Die staan wel in het prototype.
 - Echte pollentellingen van LUMC en Elkerliek. Daarvoor is een afspraak met die partijen nodig.
+
+## Server (Supabase) – anoniem delen en pushmeldingen
+De code staat klaar in `supabase/`. Zolang `config.js` leeg is, zie je in de app niets van de server.
+
+**Wat de server bewaart:** een anoniem account-id, de datum, de score (0–10) en een vakje van ongeveer 5 km. Geen naam, geen e-mail, geen allergieprofiel.
+- Buurtcijfers zijn alleen zichtbaar als er minstens 3 melders in een vakje zijn.
+- Meldingen worden na 3 jaar automatisch gewist.
+- "Alles wissen" in de app verwijdert ook alles op de server.
+
+**Eenmalig instellen** (stap 1 doet de eigenaar zelf, de rest kan Claude doen):
+1. Maak een account op supabase.com. Maak een project aan in de regio **EU (Frankfurt)** en log in op deze Mac:
+   ```bash
+   supabase login
+   ```
+2. Zet in het dashboard aan: Authentication → Sign In / Providers → **Allow anonymous sign-ins**.
+3. Koppel het project en zet de database klaar:
+   ```bash
+   supabase link --project-ref <ref>
+   ```
+   ```bash
+   supabase db push
+   ```
+4. Stuur de geheime sleutels naar de server en zet de pushfunctie online:
+   ```bash
+   supabase secrets set --env-file supabase/.env.local
+   ```
+   ```bash
+   supabase functions deploy push
+   ```
+5. Zet in Vault (SQL Editor) de geheimen `hayzy_push_url` (`https://<ref>.supabase.co/functions/v1/push`) en `hayzy_cron_secret` (de CRON_SECRET uit `supabase/.env.local`).
+6. Vul in `config.js` de `supabaseUrl` en de `anon public` key in, en push naar GitHub.
+
+`supabase/.env.local` bevat de geheime pushsleutel. Dat bestand staat bewust niet in git.

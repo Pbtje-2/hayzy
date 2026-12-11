@@ -1,0 +1,4 @@
+project_id = "hayzy"
+
+[functions.push]
+verify_jwt = false
